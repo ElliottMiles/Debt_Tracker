@@ -51,6 +51,9 @@ BUCKET_LABELS = [b[0] for b in MATURITY_BUCKETS]
 # TIPS and FRN reuse the same term labels as Notes/Bonds (see the note by
 # latest_rate_by_type_term below), so term alone would silently pull in a
 # TIPS real yield under a "10-Year" label meant to mean the nominal Note.
+#
+# `term` is the match column for every type EXCEPT Bill -- see
+# DURATION_TERM_COLUMN below for why Bills match on security_term instead.
 DURATION_DEFS = [
     ("1 Month", "Bill", "4-Week"),
     ("3 Month", "Bill", "13-Week"),
@@ -60,6 +63,19 @@ DURATION_DEFS = [
     ("10 Year", "Note", "10-Year"),
     ("30 Year", "Bond", "30-Year"),
 ]
+
+# Since September 2026, Treasury has produced 4-/6-/8-/13-week bills
+# exclusively by reopening 17- or 26-week bills partway through their life
+# rather than auctioning them as their own original series -- so a 4-week
+# bill's `term` (its original/lineage tenor, e.g. "17-Week") no longer
+# matches its own DURATION_DEFS label, even though its `security_term` (the
+# actual tenor being auctioned right now, e.g. "4-Week") still does. Notes
+# and Bonds don't do this -- their reopenings stay within their own original
+# benchmark (a 10-Year Note reopening is still `term == "10-Year"`) -- so
+# they keep matching on the lineage field.
+DURATION_TERM_COLUMN = {
+    "Bill": "security_term",
+}
 
 # Earliest date TreasuryDirect's structured auction records go back to.
 HISTORY_START = date(1980, 1, 1)
@@ -315,7 +331,14 @@ def compute_effective_rate(df):
     is_frn = df["type"] == "FRN"
     if is_frn.any():
         ref = (
-            df[(df["type"] == "Bill") & (df["term"] == "13-Week")]
+            # security_term (the actual remaining term), not term (the
+            # original/lineage term) -- since September 2026 Treasury has
+            # been producing 13-week bills exclusively by reopening 26-week
+            # bills partway through their life, so no Bill row has
+            # term == "13-Week" going forward even though plenty have
+            # security_term == "13-Week". See DURATION_DEFS's matching below
+            # for the same issue.
+            df[(df["type"] == "Bill") & (df["security_term"] == "13-Week")]
             [["auction_date", "high_investment_rate"]]
             .dropna()
             .sort_values("auction_date")
@@ -597,7 +620,8 @@ def main():
     # (raw, not aggregated) for each of the 7 durations, full history ----
     duration_series = {}
     for label, sec_type, sec_term in DURATION_DEFS:
-        rows = df[(df["type"] == sec_type) & (df["term"] == sec_term)].sort_values("auction_date")
+        term_col = DURATION_TERM_COLUMN.get(sec_type, "term")
+        rows = df[(df["type"] == sec_type) & (df[term_col] == sec_term)].sort_values("auction_date")
         duration_series[label] = [
             {
                 "date": iso_date(row.auction_date),
